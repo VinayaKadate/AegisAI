@@ -1,28 +1,28 @@
 """
-AegisAI – Unified AI Risk Governance Framework
-FastAPI Backend Prototype
+AegisAI – Working Demo Backend
+Simple FastAPI with realistic data that changes over time
+No WebSockets - just a working API with evolving data
 """
 
 from fastapi import FastAPI, HTTPException, BackgroundTasks
 from fastapi.middleware.cors import CORSMiddleware
-from datetime import datetime
+from datetime import datetime, timedelta
 import uuid
 import json
+import random
+import threading
+import time
 
 from database import init_db, get_db_connection
-from models import (
-    MLMetricsPayload, LLMMetricsPayload,
-    RiskScoreResponse, DashboardSummary,
-    AuditLogEntry, GovernanceAction
-)
+from models import MLMetricsPayload, LLMMetricsPayload, RiskScoreResponse
 from risk_engine import RiskNormalizationEngine, RiskAggregationEngine, RiskForecaster
 from policy_engine import PolicyEngine
 from audit_service import AuditLogger
 
 app = FastAPI(
-    title="AegisAI – Unified AI Risk Governance",
-    description="Banking-grade AI risk monitoring and governance framework",
-    version="1.0.0"
+    title="AegisAI – Working Demo",
+    description="AI risk monitoring with realistic evolving data",
+    version="2.0-demo"
 )
 
 app.add_middleware(
@@ -44,10 +44,120 @@ forecaster = RiskForecaster()
 @app.on_event("startup")
 async def startup_event():
     init_db()
-    # Seed demo data
     from seed_data import seed_demo_data
     seed_demo_data()
-    print("✅ AegisAI initialized — database ready, demo data seeded.")
+    print("✅ AegisAI initialized — database ready with demo data")
+    
+    # Start background thread to evolve data
+    thread = threading.Thread(target=background_data_evolution, daemon=True)
+    thread.start()
+    print("🔄 Background data evolution started (models will change over time)")
+
+
+# ─────────────────────────────────────────────
+# BACKGROUND DATA EVOLUTION
+# ─────────────────────────────────────────────
+
+def background_data_evolution():
+    """
+    Continuously evolves model risk scores to simulate real-world drift.
+    Runs in background thread, updates database every 45 seconds.
+    """
+    while True:
+        try:
+            time.sleep(45)  # Update every 45 seconds
+            
+            with get_db_connection() as conn:
+                models = conn.execute(
+                    "SELECT model_id, risk_index FROM unified_scores"
+                ).fetchall()
+            
+            for model in models:
+                model_id = model["model_id"]
+                current_risk = model["risk_index"]
+                
+                # Add realistic drift: small random walk
+                drift = random.gauss(0, 2.5)  # Mean=0, StdDev=2.5
+                
+                # Slight upward bias (risk tends to increase over time)
+                bias = random.uniform(-0.2, 0.8)
+                
+                new_risk = max(0, min(100, current_risk + drift + bias))
+                new_level = classify_risk_level(new_risk)
+                
+                # Get current component scores
+                with get_db_connection() as conn:
+                    row = conn.execute(
+                        "SELECT component_scores FROM unified_scores WHERE model_id = ?",
+                        (model_id,)
+                    ).fetchone()
+                    
+                    components = json.loads(row["component_scores"])
+                    
+                    # Evolve each component slightly
+                    for key in components:
+                        old_val = components[key]
+                        component_drift = random.gauss(0, 0.02)
+                        components[key] = max(0, min(1, old_val + component_drift))
+                
+                # Update database
+                timestamp = datetime.utcnow().isoformat()
+                with get_db_connection() as conn:
+                    conn.execute("""
+                        UPDATE unified_scores 
+                        SET risk_index = ?, risk_level = ?, component_scores = ?, timestamp = ?
+                        WHERE model_id = ?
+                    """, (new_risk, new_level, json.dumps(components), timestamp, model_id))
+                    
+                    # Add to history
+                    conn.execute("""
+                        INSERT INTO score_history (model_id, risk_index, risk_level, timestamp)
+                        VALUES (?, ?, ?, ?)
+                    """, (model_id, new_risk, new_level, timestamp))
+                    
+                    # Check if governance needed
+                    if new_risk >= 81 and current_risk < 81:
+                        # Crossed into critical
+                        action_id = str(uuid.uuid4())
+                        conn.execute("""
+                            INSERT INTO governance_actions
+                              (id, model_id, action_type, reason, triggered_by_risk, timestamp)
+                            VALUES (?, ?, ?, ?, ?, ?)
+                        """, (
+                            action_id, model_id, "freeze_model",
+                            f"Risk crossed critical threshold: {new_risk:.1f}",
+                            new_risk, timestamp
+                        ))
+                        print(f"⚠️  GOVERNANCE TRIGGERED: {model_id} frozen at risk {new_risk:.1f}")
+                    
+                    elif new_risk >= 61 and current_risk < 61:
+                        # Crossed into high
+                        action_id = str(uuid.uuid4())
+                        conn.execute("""
+                            INSERT INTO governance_actions
+                              (id, model_id, action_type, reason, triggered_by_risk, timestamp)
+                            VALUES (?, ?, ?, ?, ?, ?)
+                        """, (
+                            action_id, model_id, "escalate_to_human",
+                            f"Risk elevated to high zone: {new_risk:.1f}",
+                            new_risk, timestamp
+                        ))
+                        print(f"⚠️  GOVERNANCE: {model_id} escalated at risk {new_risk:.1f}")
+                    
+                    conn.commit()
+            
+            print(f"📊 Data evolved at {datetime.utcnow().strftime('%H:%M:%S')}")
+            
+        except Exception as e:
+            print(f"Error in background evolution: {e}")
+            time.sleep(5)
+
+
+def classify_risk_level(score: float) -> str:
+    if score <= 30: return "low"
+    if score <= 60: return "moderate"
+    if score <= 80: return "high"
+    return "critical"
 
 
 # ─────────────────────────────────────────────
@@ -56,20 +166,12 @@ async def startup_event():
 
 @app.post("/ingest/ml-metrics", summary="Ingest ML model telemetry")
 async def ingest_ml_metrics(payload: MLMetricsPayload, background_tasks: BackgroundTasks):
-    """
-    Accepts drift, bias, and prediction stability metrics from traditional ML models.
-    Triggers risk evaluation pipeline asynchronously.
-    """
     event_id = str(uuid.uuid4())
     timestamp = datetime.utcnow().isoformat()
 
-    # Normalize raw signals
     normalized = risk_normalizer.normalize_ml_metrics(payload.dict())
-
-    # Compute partial risk scores
     risk_scores = risk_aggregator.compute_ml_risk(normalized)
 
-    # Persist raw event
     with get_db_connection() as conn:
         conn.execute("""
             INSERT INTO risk_events
@@ -82,7 +184,6 @@ async def ingest_ml_metrics(payload: MLMetricsPayload, background_tasks: Backgro
             timestamp
         ))
 
-        # Update or insert unified score
         conn.execute("""
             INSERT INTO unified_scores (model_id, risk_index, risk_level, component_scores, timestamp)
             VALUES (?, ?, ?, ?, ?)
@@ -98,9 +199,15 @@ async def ingest_ml_metrics(payload: MLMetricsPayload, background_tasks: Backgro
             json.dumps(risk_scores["components"]),
             timestamp
         ))
+        
+        conn.execute("""
+            INSERT INTO score_history (model_id, risk_index, risk_level, timestamp)
+            VALUES (?, ?, ?, ?)
+        """, (payload.model_id, risk_scores["unified_risk_index"], risk_scores["risk_level"], timestamp))
+        
         conn.commit()
 
-    # Background: run policy engine and governance actions
+    # Run governance
     background_tasks.add_task(
         run_governance_pipeline,
         payload.model_id, risk_scores, event_id, timestamp
@@ -123,9 +230,6 @@ async def ingest_ml_metrics(payload: MLMetricsPayload, background_tasks: Backgro
 
 @app.post("/ingest/llm-metrics", summary="Ingest LLM telemetry")
 async def ingest_llm_metrics(payload: LLMMetricsPayload, background_tasks: BackgroundTasks):
-    """
-    Accepts hallucination, toxicity, prompt injection, and data leakage metrics from LLMs.
-    """
     event_id = str(uuid.uuid4())
     timestamp = datetime.utcnow().isoformat()
 
@@ -159,6 +263,12 @@ async def ingest_llm_metrics(payload: LLMMetricsPayload, background_tasks: Backg
             json.dumps(risk_scores["components"]),
             timestamp
         ))
+        
+        conn.execute("""
+            INSERT INTO score_history (model_id, risk_index, risk_level, timestamp)
+            VALUES (?, ?, ?, ?)
+        """, (payload.model_id, risk_scores["unified_risk_index"], risk_scores["risk_level"], timestamp))
+        
         conn.commit()
 
     background_tasks.add_task(
@@ -187,7 +297,6 @@ async def ingest_llm_metrics(payload: LLMMetricsPayload, background_tasks: Backg
 
 @app.get("/risk-score/{model_id}", response_model=RiskScoreResponse)
 async def get_risk_score(model_id: str):
-    """Returns the current Unified AI Risk Index for a specific model."""
     with get_db_connection() as conn:
         row = conn.execute(
             "SELECT * FROM unified_scores WHERE model_id = ?", (model_id,)
@@ -196,7 +305,6 @@ async def get_risk_score(model_id: str):
     if not row:
         raise HTTPException(status_code=404, detail=f"Model '{model_id}' not found")
 
-    # Fetch historical for forecast
     with get_db_connection() as conn:
         history = conn.execute("""
             SELECT risk_index, timestamp FROM score_history
@@ -219,7 +327,6 @@ async def get_risk_score(model_id: str):
 
 @app.get("/dashboard/summary")
 async def get_dashboard_summary():
-    """Returns aggregated stats for the executive dashboard."""
     with get_db_connection() as conn:
         scores = conn.execute(
             "SELECT * FROM unified_scores ORDER BY risk_index DESC"
@@ -232,26 +339,24 @@ async def get_dashboard_summary():
         """).fetchall()
 
         governance = conn.execute(
-            "SELECT * FROM governance_actions ORDER BY timestamp DESC LIMIT 10"
+            "SELECT * FROM governance_actions ORDER BY timestamp DESC LIMIT 15"
         ).fetchall()
 
         history = conn.execute("""
             SELECT model_id, risk_index, timestamp FROM score_history
-            ORDER BY timestamp DESC LIMIT 200
+            ORDER BY timestamp DESC LIMIT 300
         """).fetchall()
 
     models_list = [dict(s) for s in scores]
     for m in models_list:
         m["component_scores"] = json.loads(m["component_scores"])
 
-    # Risk distribution
     distribution = {"low": 0, "moderate": 0, "high": 0, "critical": 0}
     for m in models_list:
         level = m["risk_level"].lower()
         if level in distribution:
             distribution[level] += 1
 
-    # Average risk index
     avg_risk = (
         sum(m["risk_index"] for m in models_list) / len(models_list)
         if models_list else 0
@@ -272,7 +377,6 @@ async def get_dashboard_summary():
 
 @app.get("/audit-logs")
 async def get_audit_logs(limit: int = 50, model_id: str = None):
-    """Returns the immutable audit trail."""
     query = "SELECT * FROM audit_log ORDER BY timestamp DESC LIMIT ?"
     params = [limit]
 
@@ -291,7 +395,6 @@ async def get_audit_logs(limit: int = 50, model_id: str = None):
 
 @app.get("/forecast/{model_id}")
 async def get_forecast(model_id: str, window: int = 7):
-    """Returns moving average forecast and anomaly flags."""
     with get_db_connection() as conn:
         history = conn.execute("""
             SELECT risk_index, timestamp FROM score_history
@@ -310,7 +413,6 @@ async def get_forecast(model_id: str, window: int = 7):
 
 @app.get("/governance/actions")
 async def get_governance_actions(model_id: str = None):
-    """Lists all governance actions taken."""
     with get_db_connection() as conn:
         if model_id:
             rows = conn.execute(
@@ -327,7 +429,16 @@ async def get_governance_actions(model_id: str = None):
 
 @app.get("/health")
 async def health_check():
-    return {"status": "healthy", "service": "AegisAI", "version": "1.0.0"}
+    with get_db_connection() as conn:
+        model_count = conn.execute("SELECT COUNT(*) as c FROM unified_scores").fetchone()["c"]
+    
+    return {
+        "status": "healthy",
+        "service": "AegisAI Demo",
+        "version": "2.0-demo",
+        "active_models": model_count,
+        "data_evolution": "active"
+    }
 
 
 # ─────────────────────────────────────────────
@@ -335,17 +446,10 @@ async def health_check():
 # ─────────────────────────────────────────────
 
 async def run_governance_pipeline(model_id: str, risk_scores: dict, event_id: str, timestamp: str):
-    """Evaluates policy rules and triggers governance actions."""
     risk_index = risk_scores["unified_risk_index"]
     actions = policy_engine.evaluate(model_id, risk_index, risk_scores["components"])
 
-    # Persist score history
     with get_db_connection() as conn:
-        conn.execute("""
-            INSERT INTO score_history (model_id, risk_index, risk_level, timestamp)
-            VALUES (?, ?, ?, ?)
-        """, (model_id, risk_index, risk_scores["risk_level"], timestamp))
-
         for action in actions:
             action_id = str(uuid.uuid4())
             conn.execute("""

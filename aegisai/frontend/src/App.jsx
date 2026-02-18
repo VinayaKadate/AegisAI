@@ -7,170 +7,40 @@ import {
 } from "recharts";
 
 // ─────────────────────────────────────────────
-// DEMO DATA (mirrors what the FastAPI backend returns)
+// API CONFIG — point this at your FastAPI server
 // ─────────────────────────────────────────────
 
-const DEMO_MODELS = [
-  {
-    model_id: "kyc-screening-ml",
-    name: "KYC Document Screening",
-    type: "ML",
-    unit: "Compliance",
-    risk_index: 83.7,
-    risk_level: "critical",
-    status: "frozen",
-    component_scores: {
-      drift_score: 0.38,
-      bias_score: 0.91,
-      prediction_instability: 0.44,
-      data_quality_score: 0.62,
-    },
-  },
-  {
-    model_id: "loan-advisor-llm-v2",
-    name: "Loan Advisor LLM v2",
-    type: "LLM",
-    unit: "Digital Banking",
-    risk_index: 74.1,
-    risk_level: "high",
-    status: "escalated",
-    component_scores: {
-      hallucination_score: 0.62,
-      toxicity_score: 0.18,
-      prompt_injection_risk: 0.71,
-      data_leakage_risk: 0.29,
-    },
-  },
-  {
-    model_id: "credit-scoring-v3",
-    name: "Credit Scoring Model v3",
-    type: "ML",
-    unit: "Retail Lending",
-    risk_index: 58.4,
-    risk_level: "moderate",
-    status: "monitoring",
-    component_scores: {
-      drift_score: 0.45,
-      bias_score: 0.52,
-      prediction_instability: 0.28,
-      data_quality_score: 0.15,
-    },
-  },
-  {
-    model_id: "wealth-advisor-gpt",
-    name: "Wealth Advisory Chatbot",
-    type: "LLM",
-    unit: "Private Banking",
-    risk_index: 41.9,
-    risk_level: "moderate",
-    status: "active",
-    component_scores: {
-      hallucination_score: 0.38,
-      toxicity_score: 0.12,
-      prompt_injection_risk: 0.33,
-      data_leakage_risk: 0.44,
-    },
-  },
-  {
-    model_id: "aml-transaction-v4",
-    name: "AML Transaction Monitor v4",
-    type: "ML",
-    unit: "Financial Crime",
-    risk_index: 22.6,
-    risk_level: "low",
-    status: "active",
-    component_scores: {
-      drift_score: 0.19,
-      bias_score: 0.21,
-      prediction_instability: 0.14,
-      data_quality_score: 0.11,
-    },
-  },
-  {
-    model_id: "fraud-detection-v7",
-    name: "Fraud Detection v7",
-    type: "ML",
-    unit: "Payments & Risk",
-    risk_index: 18.2,
-    risk_level: "low",
-    status: "active",
-    component_scores: {
-      drift_score: 0.12,
-      bias_score: 0.18,
-      prediction_instability: 0.09,
-      data_quality_score: 0.07,
-    },
-  },
-];
+const API_BASE = "http://localhost:8000";
 
-const GOVERNANCE_ACTIONS = [
-  {
-    id: 1,
-    model_id: "kyc-screening-ml",
-    action_type: "freeze_model",
-    reason: "Bias score 0.91 — ECOA demographic parity violation. Immediate freeze.",
-    triggered_by_risk: 83.7,
-    status: "executed",
-    timestamp: "2026-02-15T14:32:11Z",
-  },
-  {
-    id: 2,
-    model_id: "loan-advisor-llm-v2",
-    action_type: "escalate_to_human",
-    reason: "High prompt injection risk (0.71). Model risk team notified.",
-    triggered_by_risk: 74.1,
-    status: "pending_review",
-    timestamp: "2026-02-16T09:15:44Z",
-  },
-  {
-    id: 3,
-    model_id: "loan-advisor-llm-v2",
-    action_type: "enable_strict_filtering",
-    reason: "Prompt injection activity above threshold. Strict filtering activated.",
-    triggered_by_risk: 74.1,
-    status: "executed",
-    timestamp: "2026-02-16T09:15:45Z",
-  },
-  {
-    id: 4,
-    model_id: "credit-scoring-v3",
-    action_type: "send_alert",
-    reason: "Moderate drift (0.45). Monitoring increased per SR 11-7.",
-    triggered_by_risk: 58.4,
-    status: "executed",
-    timestamp: "2026-02-14T17:02:28Z",
-  },
-];
-
-// Generate 30-day history
-function generateHistory(baseRisk, modelId) {
-  const points = [];
-  const now = new Date("2026-02-17");
-  for (let i = 30; i >= 0; i--) {
-    const d = new Date(now);
-    d.setDate(d.getDate() - i);
-    const noise = (Math.random() - 0.5) * 8;
-    const trend = (30 - i) / 30;
-    const val = Math.max(0, Math.min(100, baseRisk * 0.7 + baseRisk * 0.3 * trend + noise));
-    points.push({
-      date: d.toLocaleDateString("en-US", { month: "short", day: "numeric" }),
-      [modelId]: Math.round(val * 10) / 10,
-    });
-  }
-  return points;
+// Helper: derive a display-friendly "status" from governance actions + risk level
+function deriveStatus(modelId, riskLevel, governanceActions) {
+  const modelActions = (governanceActions || []).filter((a) => a.model_id === modelId);
+  if (modelActions.some((a) => a.action_type === "freeze_model")) return "frozen";
+  if (modelActions.some((a) => a.action_type === "escalate_to_human")) return "escalated";
+  if (riskLevel === "moderate" || riskLevel === "high") return "monitoring";
+  return "active";
 }
 
-// Merge history for multi-line chart
-const ALL_HISTORY = (() => {
-  const maps = DEMO_MODELS.map((m) => generateHistory(m.risk_index, m.model_id));
-  return maps[0].map((_, i) => {
-    const merged = { date: maps[0][i].date };
-    DEMO_MODELS.forEach((m, mi) => {
-      merged[m.model_id] = maps[mi][i][m.model_id];
-    });
-    return merged;
+// Helper: derive model type from component_scores keys
+function deriveModelType(componentScores) {
+  const keys = Object.keys(componentScores || {});
+  return keys.some((k) => ["hallucination_score", "toxicity_score", "prompt_injection_risk", "data_leakage_risk"].includes(k))
+    ? "LLM"
+    : "ML";
+}
+
+// Helper: build merged risk history for multi-line trends chart
+function buildAllHistory(riskHistory, models) {
+  if (!riskHistory?.length || !models?.length) return [];
+  // Group history by date bucket (per-day last value per model)
+  const byDate = {};
+  riskHistory.forEach(({ model_id, risk_index, timestamp }) => {
+    const date = new Date(timestamp).toLocaleDateString("en-US", { month: "short", day: "numeric" });
+    if (!byDate[date]) byDate[date] = { date };
+    byDate[date][model_id] = Math.round(risk_index * 10) / 10;
   });
-})();
+  return Object.values(byDate).slice(-31);
+}
 
 // ─────────────────────────────────────────────
 // HELPERS
@@ -289,39 +159,98 @@ function RiskGauge({ value, size = 140 }) {
 // ─────────────────────────────────────────────
 
 export default function AegisAIDashboard() {
-  const [selectedModel, setSelectedModel] = useState(DEMO_MODELS[0]);
+  // ── API state ──
+  const [models, setModels] = useState([]);
+  const [governanceActions, setGovernanceActions] = useState([]);
+  const [allHistory, setAllHistory] = useState([]);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState(null);
+
+  // ── UI state ──
+  const [selectedModel, setSelectedModel] = useState(null);
   const [activeTab, setActiveTab] = useState("overview");
   const [animatedScores, setAnimatedScores] = useState({});
   const [pulseActive, setPulseActive] = useState(true);
   const [lastRefresh, setLastRefresh] = useState(new Date());
 
-  const avgRisk = Math.round(DEMO_MODELS.reduce((a, m) => a + m.risk_index, 0) / DEMO_MODELS.length * 10) / 10;
-  const criticalCount = DEMO_MODELS.filter((m) => m.risk_level === "critical").length;
+  // ── Derived KPIs ──
+  const avgRisk = models.length
+    ? Math.round(models.reduce((a, m) => a + m.risk_index, 0) / models.length * 10) / 10
+    : 0;
+  const criticalCount = models.filter((m) => m.risk_level === "critical").length;
   const complianceScore = Math.round(100 - avgRisk);
 
-  // Animate scores on load
-  useEffect(() => {
-    const targets = {};
-    DEMO_MODELS.forEach((m) => { targets[m.model_id] = m.risk_index; });
-    const animated = {};
-    DEMO_MODELS.forEach((m) => { animated[m.model_id] = 0; });
-    setAnimatedScores(animated);
+  // ── Fetch dashboard data from FastAPI ──
+  const fetchDashboard = useCallback(async () => {
+    try {
+      const [summaryRes, govRes] = await Promise.all([
+        fetch(`${API_BASE}/dashboard/summary`),
+        fetch(`${API_BASE}/governance/actions`),
+      ]);
 
-    let frame = 0;
-    const total = 60;
-    const interval = setInterval(() => {
-      frame++;
-      const progress = Math.min(1, frame / total);
-      const ease = 1 - Math.pow(1 - progress, 3);
-      const updated = {};
-      DEMO_MODELS.forEach((m) => {
-        updated[m.model_id] = Math.round(targets[m.model_id] * ease * 10) / 10;
+      if (!summaryRes.ok) throw new Error(`API error: ${summaryRes.status}`);
+      const summary = await summaryRes.json();
+      const govData = govRes.ok ? await govRes.json() : { governance_actions: [] };
+
+      const govActions = govData.governance_actions || [];
+
+      // Enrich models with derived fields the backend doesn't return directly
+      const enrichedModels = (summary.models || []).map((m) => ({
+        ...m,
+        name: m.model_id
+          .replace(/-/g, " ")
+          .replace(/\b\w/g, (c) => c.toUpperCase()),
+        type: deriveModelType(m.component_scores),
+        unit: m.unit || "AI Division",
+        status: deriveStatus(m.model_id, m.risk_level, govActions),
+      }));
+
+      const history = buildAllHistory(summary.risk_history || [], enrichedModels);
+
+      setModels(enrichedModels);
+      setGovernanceActions(govActions);
+      setAllHistory(history);
+      setLastRefresh(new Date());
+      setError(null);
+
+      // Keep selectedModel in sync with fresh data
+      setSelectedModel((prev) => {
+        const updated = enrichedModels.find((m) => m.model_id === prev?.model_id);
+        return updated ?? enrichedModels[0] ?? null;
       });
-      setAnimatedScores(updated);
-      if (frame >= total) clearInterval(interval);
-    }, 20);
-    return () => clearInterval(interval);
+
+      // Animate scores
+      const targets = {};
+      enrichedModels.forEach((m) => { targets[m.model_id] = m.risk_index; });
+      const start = {};
+      enrichedModels.forEach((m) => { start[m.model_id] = 0; });
+      setAnimatedScores(start);
+      let frame = 0;
+      const total = 60;
+      const iv = setInterval(() => {
+        frame++;
+        const ease = 1 - Math.pow(1 - Math.min(1, frame / total), 3);
+        const updated = {};
+        enrichedModels.forEach((m) => {
+          updated[m.model_id] = Math.round(targets[m.model_id] * ease * 10) / 10;
+        });
+        setAnimatedScores(updated);
+        if (frame >= total) clearInterval(iv);
+      }, 20);
+
+    } catch (err) {
+      setError(err.message);
+    } finally {
+      setLoading(false);
+    }
   }, []);
+
+  // Initial fetch + auto-refresh every 45 seconds (matches backend evolution interval)
+  useEffect(() => {
+    fetchDashboard();
+    const t = setInterval(fetchDashboard, 45000);
+    return () => clearInterval(t);
+  }, [fetchDashboard]);
 
   // Pulse interval
   useEffect(() => {
@@ -329,8 +258,31 @@ export default function AegisAIDashboard() {
     return () => clearInterval(t);
   }, []);
 
+  // Loading / error screens
+  if (loading) return (
+    <div style={{ minHeight: "100vh", background: "#030B14", display: "flex", alignItems: "center", justifyContent: "center", color: "#00C4FF", fontFamily: "monospace", flexDirection: "column", gap: 16 }}>
+      <div style={{ fontSize: 40 }}>🛡️</div>
+      <div style={{ fontSize: 14, letterSpacing: 4 }}>AEGIS AI — CONNECTING TO API…</div>
+      <div style={{ fontSize: 11, color: "rgba(255,255,255,0.3)" }}>{API_BASE}/dashboard/summary</div>
+    </div>
+  );
+
+  if (error) return (
+    <div style={{ minHeight: "100vh", background: "#030B14", display: "flex", alignItems: "center", justifyContent: "center", color: "#FF3B5C", fontFamily: "monospace", flexDirection: "column", gap: 16 }}>
+      <div style={{ fontSize: 40 }}>⚠️</div>
+      <div style={{ fontSize: 14, letterSpacing: 2 }}>API CONNECTION FAILED</div>
+      <div style={{ fontSize: 11, color: "rgba(255,255,255,0.4)", maxWidth: 400, textAlign: "center" }}>{error}</div>
+      <div style={{ fontSize: 10, color: "rgba(255,255,255,0.3)" }}>Make sure your FastAPI backend is running at {API_BASE}</div>
+      <button onClick={fetchDashboard} style={{ marginTop: 8, padding: "8px 20px", background: "rgba(255,59,92,0.15)", border: "1px solid #FF3B5C55", color: "#FF3B5C", borderRadius: 6, cursor: "pointer", fontFamily: "monospace", letterSpacing: 1 }}>
+        RETRY
+      </button>
+    </div>
+  );
+
+  if (!selectedModel) return null;
+
   // Radar data for selected model
-  const radarData = Object.entries(selectedModel.component_scores).map(([key, val]) => ({
+  const radarData = Object.entries(selectedModel.component_scores || {}).map(([key, val]) => ({
     metric: key.replace(/_/g, " ").replace("score", "").replace("risk", "").trim()
       .split(" ").map((w) => w.charAt(0).toUpperCase() + w.slice(1)).join(" "),
     value: Math.round(val * 100),
@@ -341,17 +293,19 @@ export default function AegisAIDashboard() {
   const getRiskLevel = (score) =>
     score >= 81 ? "critical" : score >= 61 ? "high" : score >= 31 ? "moderate" : "low";
 
-  // Forecast (simple moving average for selected model)
-  const selectedHistory = ALL_HISTORY.slice(-14).map((d) => ({
+  // Forecast (simple moving average using allHistory for selected model)
+  const selectedHistory = allHistory.slice(-14).map((d) => ({
     date: d.date,
-    actual: d[selectedModel.model_id],
-  }));
+    actual: d[selectedModel.model_id] ?? null,
+  })).filter((d) => d.actual !== null);
   const lastFive = selectedHistory.slice(-5).map((d) => d.actual);
-  const forecastBase = lastFive.reduce((a, b) => a + b, 0) / lastFive.length;
+  const forecastBase = lastFive.length
+    ? lastFive.reduce((a, b) => a + b, 0) / lastFive.length
+    : selectedModel.risk_index;
   const forecastPoints = [
-    { date: "Feb 18", forecast: Math.min(100, Math.round(forecastBase * 1.02 * 10) / 10) },
-    { date: "Feb 19", forecast: Math.min(100, Math.round(forecastBase * 1.04 * 10) / 10) },
-    { date: "Feb 20", forecast: Math.min(100, Math.round(forecastBase * 1.06 * 10) / 10) },
+    { date: "Day +1", forecast: Math.min(100, Math.round(forecastBase * 1.02 * 10) / 10) },
+    { date: "Day +2", forecast: Math.min(100, Math.round(forecastBase * 1.04 * 10) / 10) },
+    { date: "Day +3", forecast: Math.min(100, Math.round(forecastBase * 1.06 * 10) / 10) },
   ];
 
   const styles = {
@@ -604,8 +558,18 @@ export default function AegisAIDashboard() {
             <span style={styles.liveLabel}>LIVE</span>
           </div>
           <div style={styles.timestamp}>
-            {lastRefresh.toLocaleTimeString()} UTC · Feb 17, 2026
+            {lastRefresh.toLocaleTimeString()} · Auto-refresh 45s
           </div>
+          <button
+            onClick={fetchDashboard}
+            style={{
+              fontSize: 10, color: "#00C4FF", background: "rgba(0,196,255,0.08)",
+              border: "1px solid rgba(0,196,255,0.25)", padding: "4px 10px",
+              borderRadius: 4, letterSpacing: 1, cursor: "pointer", fontFamily: "monospace",
+            }}
+          >
+            ↺ REFRESH
+          </button>
           <div style={{
             fontSize: 10, color: "#00C4FF",
             border: "1px solid rgba(0,196,255,0.3)",
@@ -620,7 +584,7 @@ export default function AegisAIDashboard() {
         {/* SIDEBAR */}
         <nav style={styles.sidebar}>
           <div style={styles.sidebarTitle}>Model Registry</div>
-          {DEMO_MODELS.map((m) => {
+          {models.map((m) => {
             const level = m.risk_level;
             const animated = animatedScores[m.model_id] ?? 0;
             return (
@@ -672,7 +636,7 @@ export default function AegisAIDashboard() {
             {[
               { label: "Avg Risk Index", value: avgRisk, accent: avgRisk > 60 ? "#FF8C42" : "#00C4FF", suffix: "" },
               { label: "Critical Models", value: criticalCount, accent: "#FF3B5C", suffix: "" },
-              { label: "Total Models", value: DEMO_MODELS.length, accent: "#7B61FF", suffix: "" },
+              { label: "Total Models", value: models.length, accent: "#7B61FF", suffix: "" },
               { label: "Compliance Score", value: `${complianceScore}%`, accent: "#00E5A0", suffix: "" },
             ].map((kpi, i) => (
               <div key={i} style={styles.statCard(kpi.accent)}>
@@ -769,7 +733,7 @@ export default function AegisAIDashboard() {
               {/* Recent Governance Actions */}
               <div style={styles.card}>
                 <div style={styles.cardTitle}>Recent Governance Actions</div>
-                {GOVERNANCE_ACTIONS.slice(0, 3).map((action) => (
+                {governanceActions.slice(0, 3).map((action) => (
                   <div key={action.id} style={styles.actionRow(action.status)}>
                     <div style={styles.actionHeader}>
                       <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
@@ -805,7 +769,7 @@ export default function AegisAIDashboard() {
             <div style={styles.card}>
               <div style={styles.cardTitle}>Portfolio Risk Heatmap — All Models</div>
               <div style={styles.heatmapGrid}>
-                {DEMO_MODELS.map((m) => {
+                {models.map((m) => {
                   const level = m.risk_level;
                   const animated = animatedScores[m.model_id] ?? m.risk_index;
                   return (
@@ -883,14 +847,14 @@ export default function AegisAIDashboard() {
               <div style={styles.card}>
                 <div style={styles.cardTitle}>30-Day Risk Index Trends — All Models</div>
                 <ResponsiveContainer width="100%" height={280}>
-                  <LineChart data={ALL_HISTORY.slice(-21)}>
+                  <LineChart data={allHistory.slice(-21)}>
                     <CartesianGrid stroke="rgba(255,255,255,0.05)" />
                     <XAxis dataKey="date" tick={{ fill: "rgba(255,255,255,0.3)", fontSize: 10 }}
                       tickLine={false} interval={6} />
                     <YAxis domain={[0, 100]} tick={{ fill: "rgba(255,255,255,0.3)", fontSize: 10 }}
                       tickLine={false} />
                     <Tooltip content={<CustomTooltip />} />
-                    {DEMO_MODELS.map((m, i) => (
+                    {models.map((m, i) => (
                       <Line
                         key={m.model_id}
                         dataKey={m.model_id}
@@ -910,7 +874,7 @@ export default function AegisAIDashboard() {
                 </ResponsiveContainer>
                 {/* Chart legend */}
                 <div style={{ display: "flex", flexWrap: "wrap", gap: 12, marginTop: 12 }}>
-                  {DEMO_MODELS.map((m, i) => (
+                  {models.map((m, i) => (
                     <div key={m.model_id}
                       style={{ display: "flex", alignItems: "center", gap: 6, cursor: "pointer" }}
                       onClick={() => setSelectedModel(m)}>
@@ -929,7 +893,7 @@ export default function AegisAIDashboard() {
           {activeTab === "governance" && (
             <div style={styles.card}>
               <div style={styles.cardTitle}>Governance Actions Log — Audit Trail</div>
-              {GOVERNANCE_ACTIONS.map((action) => (
+              {governanceActions.map((action) => (
                 <div key={action.id} style={{ ...styles.actionRow(action.status), padding: "14px 16px" }}>
                   <div style={styles.actionHeader}>
                     <div style={{ display: "flex", alignItems: "center", gap: 10 }}>
@@ -1037,7 +1001,7 @@ export default function AegisAIDashboard() {
               <div style={styles.card}>
                 <div style={styles.cardTitle}>Portfolio Risk Distribution</div>
                 <ResponsiveContainer width="100%" height={180}>
-                  <BarChart data={DEMO_MODELS.map((m) => ({
+                  <BarChart data={models.map((m) => ({
                     name: m.name.split(" ").slice(0, 2).join(" "),
                     risk: animatedScores[m.model_id] ?? m.risk_index,
                     level: m.risk_level,
@@ -1047,7 +1011,7 @@ export default function AegisAIDashboard() {
                     <YAxis domain={[0, 100]} tick={{ fill: "rgba(255,255,255,0.3)", fontSize: 9 }} tickLine={false} />
                     <Tooltip content={<CustomTooltip />} />
                     <Bar dataKey="risk" radius={[4, 4, 0, 0]} name="Risk Index">
-                      {DEMO_MODELS.map((m, i) => (
+                      {models.map((m, i) => (
                         <Cell key={m.model_id} fill={RISK_CONFIG[m.risk_level].color} opacity={0.85} />
                       ))}
                     </Bar>
